@@ -11,11 +11,36 @@ from fastapi.responses import JSONResponse
 import uvicorn
 
 ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
+DATA = Path(os.getenv("DATA_DIR", str(ROOT / "data")))
 INBOX = DATA / "inbox"
 STATE = DATA / "pending.json"
-DATA.mkdir(exist_ok=True); INBOX.mkdir(exist_ok=True)
+DATA.mkdir(parents=True, exist_ok=True)
+INBOX.mkdir(parents=True, exist_ok=True)
 load_dotenv(ROOT / ".env")
+
+# Собираем общий CA bundle: стандартные сертификаты certifi + CA Минцифры.
+# TLS-проверка остаётся включённой.
+import certifi
+
+CERT_DIR = ROOT / "certs"
+ROOT_CA = CERT_DIR / "russian_trusted_root_ca_pem.crt"
+SUB_CA = CERT_DIR / "russian_trusted_sub_ca_pem.crt"
+CA_BUNDLE = DATA / "max_ca_bundle.pem"
+
+def build_ca_bundle():
+    missing = [str(p) for p in (ROOT_CA, SUB_CA) if not p.is_file()]
+    if missing:
+        raise RuntimeError("Не найдены сертификаты Минцифры: " + ", ".join(missing))
+    parts = [Path(certifi.where()).read_text(encoding="ascii")]
+    parts.append(ROOT_CA.read_text(encoding="ascii"))
+    parts.append(SUB_CA.read_text(encoding="ascii"))
+    CA_BUNDLE.write_text("\\n".join(parts) + "\\n", encoding="ascii")
+    os.chmod(CA_BUNDLE, 0o644)
+    return str(CA_BUNDLE)
+
+os.environ["SSL_CERT_FILE"] = build_ca_bundle()
+os.environ["REQUESTS_CA_BUNDLE"] = str(CA_BUNDLE)
+os.environ["CURL_CA_BUNDLE"] = str(CA_BUNDLE)
 
 API = "https://platform-api2.max.ru"
 TOKEN = os.getenv("MAX_BOT_TOKEN", "").strip()
@@ -79,7 +104,7 @@ def upload(path):
     upload_url = init.get("url")
     if not upload_url: raise RuntimeError("MAX не вернул URL загрузки")
     with path.open("rb") as f:
-        r = requests.post(upload_url, headers={"Authorization": TOKEN},
+        r = http.post(upload_url, headers={"Authorization": TOKEN},
                           files={"data": (path.name, f, "application/octet-stream")}, timeout=180)
     r.raise_for_status()
     try: data = r.json()
@@ -114,7 +139,7 @@ def image_url(attachments):
 def download(url):
     u = urlparse(url)
     if u.scheme != "https" or not u.hostname: raise RuntimeError("Некорректная ссылка на файл")
-    r = requests.get(url, stream=True, timeout=(15, 90)); r.raise_for_status()
+    r = http.get(url, stream=True, timeout=(15, 90)); r.raise_for_status()
     ctype = (r.headers.get("Content-Type") or "").split(";")[0].lower()
     suffix = Path(u.path).suffix.lower()
     if suffix not in {".gif", ".png"}:
