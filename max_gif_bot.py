@@ -82,12 +82,14 @@ def state_read():
     data.setdefault("pending", {})
     data.setdefault("scheduled", {})
     data.setdefault("batches", {})
+    data.setdefault("settings", {})
     return data
 
 def state_write(data):
     data.setdefault("pending", {})
     data.setdefault("scheduled", {})
     data.setdefault("batches", {})
+    data.setdefault("settings", {})
     tmp = STATE.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(STATE)
@@ -121,11 +123,18 @@ def show_main_menu(chat, text="Выбери действие:"):
     dm(chat, text, [menu_keyboard()])
 
 def schedule_menu(chat, key):
-    rows = []
-    for first in (1, 6):
-        rows.append([btn(str(h), f"delay{h}:{key}") for h in range(first, first+5)])
-    rows += [[btn("Указать дату и время", f"date:{key}")], [btn("Назад", f"back:{key}")]]
-    dm(chat, "Когда опубликовать? Время указано по Москве (МСК).", [kb(rows)])
+    rows = [
+        [btn("Через 1 час", f"delay1:{key}")],
+        [btn("Через 2 часа", f"delay2:{key}")],
+        [btn("Через 3 часа", f"delay3:{key}")],
+        [btn("Завтра утром — 09:00", f"tomorrow09:{key}")],
+        [btn("Завтра днём — 13:00", f"tomorrow13:{key}")],
+        [btn("Завтра вечером — 18:00", f"tomorrow18:{key}")],
+        [btn("Завтра поздно — 21:00", f"tomorrow21:{key}")],
+        [btn("Выбрать дату и время", f"date:{key}")],
+        [btn("Назад", f"back:{key}")],
+    ]
+    dm(chat, "⏰ Когда опубликовать?\\nВремя указано по Москве (МСК). Для точного выбора нажми «Выбрать дату и время».", [kb(rows)])
 
 def schedule_confirm(chat, key, value):
     dm(chat, f"Запланировать публикацию на {fmt_msk(value)}?",
@@ -146,7 +155,7 @@ def list_scheduled(chat):
 def start_batch(chat, user_id):
     data = state_read()
     for old in data["batches"].values():
-        if old.get("status") in {"collecting", "awaiting_start", "awaiting_interval", "confirm"} and str(old.get("user_id")) == str(user_id):
+        if old.get("status") in {"collecting", "awaiting_start", "awaiting_interval", "awaiting_batch_datetime", "choosing_mode", "choosing_start", "confirm"} and str(old.get("user_id")) == str(user_id):
             dm(chat, "У тебя уже есть незавершённая пакетная загрузка. Заверши её или отмени.")
             return
     key = uuid.uuid4().hex
@@ -167,23 +176,66 @@ def batch_add_file(chat, user_id, path):
     dm(chat, f"Добавлено в пакет: {len(batch['paths'])}. Отправляй следующую или нажми «Готово».")
     return True
 
+def batch_mode_menu(chat, key, batch):
+    count = len(batch.get("paths", []))
+    rows = [
+        [btn("⚡ Опубликовать сразу", f"batchnow:{key}")],
+        [btn("🕒 В выбранное время — весь пакет подряд", f"batchonce:{key}")],
+        [btn("📅 Распределить по времени", f"batchspread:{key}")],
+        [btn("🔁 Повторить последнее расписание", f"batchrepeat:{key}")],
+        [btn("Отмена", f"batchcancel:{key}")],
+    ]
+    dm(chat, f"📦 Получено файлов: {count}.\\n\\nВыбери способ публикации:", [kb(rows)])
+
+
+def batch_time_menu(chat, key, spread=False):
+    mode = "spread" if spread else "once"
+    rows = [
+        [btn("Через 1 час", f"batchdelay1{mode}:{key}")],
+        [btn("Через 2 часа", f"batchdelay2{mode}:{key}")],
+        [btn("Через 3 часа", f"batchdelay3{mode}:{key}")],
+        [btn("Сегодня в 18:00", f"batchtoday18{mode}:{key}")],
+        [btn("Завтра в 09:00", f"batchtomorrow09{mode}:{key}")],
+        [btn("Завтра в 13:00", f"batchtomorrow13{mode}:{key}")],
+        [btn("Завтра в 18:00", f"batchtomorrow18{mode}:{key}")],
+        [btn("Завтра в 21:00", f"batchtomorrow21{mode}:{key}")],
+        [btn("Выбрать дату и время", f"batchdate{mode}:{key}")],
+        [btn("Назад", f"batchback:{key}")],
+    ]
+    dm(int(state_read()["batches"][key]["chat_id"]),
+       "Выбери время начала. Для точного выбора введи дату и время в формате ДД.ММ.ГГГГ ЧЧ:ММ (шаг 5 минут).",
+       [kb(rows)])
+
+
 def batch_show_interval(chat, key, batch):
-    dm(chat, f"Первая публикация: {fmt_msk(batch['start_at'])}\n"
-             f"Файлов в пакете: {len(batch.get('paths', []))}\n\nВыбери интервал:",
-       [kb([[btn("0,5 ч", f"batchinterval30:{key}"),
-             btn("1 ч", f"batchinterval60:{key}"),
-             btn("2 ч", f"batchinterval120:{key}")],
-            [btn("Отмена", f"batchcancel:{key}")]])])
+    dm(int(batch["chat_id"]),
+       f"Первая публикация: {fmt_msk(batch['start_at'])}\\n"
+       f"Файлов в пакете: {len(batch.get('paths', []))}\\n\\nВыбери интервал:",
+       [kb([
+           [btn("30 минут", f"batchinterval30:{key}")],
+           [btn("1 час", f"batchinterval60:{key}")],
+           [btn("2 часа", f"batchinterval120:{key}")],
+           [btn("Назад", f"batchback:{key}")],
+           [btn("Отмена", f"batchcancel:{key}")]
+       ])])
+
 
 def batch_confirm(chat, key, batch):
     start = datetime.fromisoformat(batch["start_at"])
-    interval_minutes = int(batch["interval_minutes"])
     count = len(batch.get("paths", []))
-    last = start + timedelta(minutes=interval_minutes * max(0, count - 1))
-    interval_label = {30: "30 минут (0,5 ч)", 60: "1 час", 120: "2 часа"}.get(interval_minutes, f"{interval_minutes} минут")
-    dm(chat, f"📦 Пакет: {count} публикаций\nПервая: {fmt_msk(start.isoformat())}\n"
-             f"Интервал: {interval_label}\nПоследняя: {fmt_msk(last.isoformat())}\n\nСоздать очередь?",
-       [kb([[btn("Подтвердить", f"batchconfirm:{key}"), btn("Отмена", f"batchcancel:{key}")]])])
+    mode = batch.get("mode", "spread")
+    if mode == "spread":
+        interval_minutes = int(batch["interval_minutes"])
+        last = start + timedelta(minutes=interval_minutes * max(0, count - 1))
+        interval_label = {30: "30 минут", 60: "1 час", 120: "2 часа"}.get(interval_minutes, f"{interval_minutes} минут")
+        details = f"Интервал: {interval_label}\\nПоследняя: {fmt_msk(last.isoformat())}"
+    else:
+        details = f"Все файлы будут опубликованы подряд с этого времени."
+    dm(chat, f"📦 Пакет: {count} публикаций\\nПервая: {fmt_msk(start.isoformat())}\\n"
+             f"{details}\\n\\nСоздать очередь?",
+       [kb([[btn("Подтвердить", f"batchconfirm:{key}")],
+            [btn("Отмена", f"batchcancel:{key}")]])])
+
 
 def batch_cancel(chat, key, batch):
     for filename in batch.get("paths", []):
@@ -363,6 +415,8 @@ def on_message(update):
         key, item = waiting[-1]
         try:
             dt = parse_msk_datetime(raw)
+            if dt.minute % 5 != 0:
+                dm(chat, "Выбери время с шагом 5 минут, например 14:35."); return
             if dt <= now_msk():
                 dm(chat, "Это время уже прошло. Введи будущую дату: ДД.ММ.ГГГГ ЧЧ:ММ."); return
             item["status"] = "schedule_confirm"; item["publish_at"] = dt.isoformat()
@@ -371,20 +425,25 @@ def on_message(update):
             dm(chat, "Не распознала дату. Формат: ДД.ММ.ГГГГ ЧЧ:ММ, например 30.12.2026 09:30.")
         return
     batch_waiting = [(k, v) for k, v in data["batches"].items()
-                     if v.get("status") == "awaiting_start" and str(v.get("user_id")) == str(uid)]
+                     if v.get("status") in {"awaiting_batch_datetime", "awaiting_start"} and str(v.get("user_id")) == str(uid)]
     if batch_waiting and raw:
         key, batch = batch_waiting[-1]
         try:
             dt = parse_msk_datetime(raw)
+            if dt.minute % 5 != 0:
+                dm(chat, "Выбери время с шагом 5 минут, например 14:35."); return
             if dt <= now_msk():
-                dm(chat, "Это время уже прошло. Введи будущее время: ДД.ММ.ГГГГ ЧЧ:ММ.")
-                return
+                dm(chat, "Это время уже прошло. Введи будущее время: ДД.ММ.ГГГГ ЧЧ:ММ."); return
+            batch.setdefault("mode", "spread")
             batch["start_at"] = dt.isoformat()
-            batch["status"] = "awaiting_interval"
+            batch["status"] = "awaiting_interval" if batch.get("mode") == "spread" else "confirm"
             state_write(data)
-            batch_show_interval(chat, key, batch)
+            if batch.get("mode") == "spread":
+                batch_show_interval(chat, key, batch)
+            else:
+                batch_confirm(chat, key, batch)
         except ValueError:
-            dm(chat, "Не распознала дату. Формат: ДД.ММ.ГГГГ ЧЧ:ММ.")
+            dm(chat, "Не распознала дату. Формат: ДД.ММ.ГГГГ ЧЧ:ММ, минуты кратны 5.")
         return
     urls = image_urls(body.get("attachments") or [])
     if not urls:
@@ -405,7 +464,7 @@ def on_callback(update):
     cb = update.get("callback") or {}
     uid = (cb.get("user") or {}).get("user_id")
     if not OWNER_ID or str(uid) != OWNER_ID: return
-    m = re.fullmatch(r"(publish|cancel|schedule|back|date|confirm|cancelplan|unschedule|delay(?:[1-9]|10)|batchdone|batchcancel|batchinterval(?:30|60|120)|batchconfirm):([0-9a-f]{32})", cb.get("payload", ""))
+    m = re.fullmatch(r"(publish|cancel|schedule|back|date|confirm|cancelplan|unschedule|delay[1-3]|tomorrow(?:09|13|18|21)|batchdone|batchcancel|batchconfirm|batchnow|batchonce|batchspread|batchrepeat|batchback|batchinterval(?:30|60|120)|batchdate(?:once|spread)|batchdelay[1-3](?:once|spread)|batchtoday18(?:once|spread)|batchtomorrow(?:09|13|18|21)(?:once|spread)):([0-9a-f]{32})", cb.get("payload", ""))
     if not m: return
     action, key = m.groups()
     data = state_read()
@@ -419,24 +478,100 @@ def on_callback(update):
             if batch.get("status") != "collecting": return
             if not batch.get("paths"):
                 dm(chat, "Пакет пока пустой. Сначала отправь хотя бы один GIF или PNG."); return
-            batch["status"] = "awaiting_start"
+            batch["status"] = "choosing_mode"
             state_write(data)
-            dm(chat, f"Получено файлов: {len(batch['paths'])}.\nУкажи дату и время первой публикации по Москве: ДД.ММ.ГГГГ ЧЧ:ММ.")
+            batch_mode_menu(chat, key, batch); return
+        if action == "batchback":
+            batch["status"] = "choosing_mode"
+            state_write(data)
+            batch_mode_menu(chat, key, batch); return
+        if action == "batchnow":
+            paths = batch.get("paths", [])
+            batch["status"] = "publishing"
+            state_write(data)
+            published = 0
+            for filename in paths:
+                path = Path(filename)
+                try:
+                    if not path.is_file():
+                        raise RuntimeError(f"Файл не найден: {path.name}")
+                    publish(path)
+                    path.unlink(missing_ok=True)
+                    published += 1
+                except Exception as e:
+                    batch["status"] = "failed"
+                    batch["error"] = str(e)
+                    batch["published_count"] = published
+                    state_write(data)
+                    dm(chat, f"⚠️ Пакет остановлен после {published} из {len(paths)} публикаций. Ошибка: {e}")
+                    return
+            batch["status"] = "published"
+            batch["published_count"] = published
+            batch["finished"] = int(time.time())
+            state_write(data)
+            dm(chat, f"✅ Готово! Опубликовано {published} файлов подряд.", [menu_keyboard()])
             return
+        if action in {"batchonce", "batchspread"}:
+            batch["mode"] = "once" if action == "batchonce" else "spread"
+            batch["status"] = "choosing_start"
+            state_write(data)
+            batch_time_menu(chat, key, batch["mode"] == "spread"); return
+        if action == "batchrepeat":
+            settings = data.get("settings", {}).get("last_batch_schedule")
+            if not settings:
+                dm(chat, "Пока нет сохранённого расписания пакета. Сначала создай пакет по расписанию.")
+                return
+            batch["mode"] = settings.get("mode", "spread")
+            batch["interval_minutes"] = settings.get("interval_minutes", 30)
+            old_start = datetime.fromisoformat(settings["start_at"]).astimezone(MSK)
+            candidate = now_msk().replace(hour=old_start.hour, minute=old_start.minute, second=0, microsecond=0)
+            if candidate <= now_msk():
+                candidate += timedelta(days=1)
+            batch["start_at"] = candidate.isoformat()
+            batch["status"] = "confirm" if batch["mode"] == "once" else "confirm"
+            state_write(data)
+            batch_confirm(chat, key, batch); return
         if action.startswith("batchinterval"):
             if batch.get("status") != "awaiting_interval": return
             batch["interval_minutes"] = int(action.replace("batchinterval", ""))
             batch["status"] = "confirm"
             state_write(data)
             batch_confirm(chat, key, batch); return
+        if action.startswith("batchdate"):
+            batch["mode"] = "once" if action == "batchdateonce" else "spread"
+            batch["status"] = "awaiting_batch_datetime"
+            state_write(data)
+            dm(chat, "Введи дату и время по Москве: ДД.ММ.ГГГГ ЧЧ:ММ. Минуты должны быть кратны 5, например 01.01.2027 14:35.")
+            return
+        if action.startswith("batchdelay") or action.startswith("batchtoday") or action.startswith("batchtomorrow"):
+            mode = "spread" if action.endswith("spread") else "once"
+            batch["mode"] = mode
+            now = now_msk()
+            if "delay" in action:
+                hours = int(re.search(r"batchdelay([1-3])", action).group(1))
+                start = now + timedelta(hours=hours)
+            else:
+                match = re.search(r"batch(today|tomorrow)(18|09|13|21)", action)
+                day, hour = match.groups()
+                target = now.date() + timedelta(days=1 if day == "tomorrow" else 0)
+                start = datetime.combine(target, datetime.min.time(), tzinfo=MSK).replace(hour=int(hour))
+                if start <= now:
+                    dm(chat, "Это время уже прошло. Выбери другой вариант."); return
+            batch["start_at"] = start.isoformat()
+            batch["status"] = "awaiting_interval" if mode == "spread" else "confirm"
+            state_write(data)
+            if mode == "spread": batch_show_interval(chat, key, batch)
+            else: batch_confirm(chat, key, batch)
+            return
         if action == "batchconfirm":
             if batch.get("status") != "confirm": return
             paths = batch.get("paths", [])
             start = datetime.fromisoformat(batch["start_at"])
-            interval_minutes = int(batch["interval_minutes"])
+            mode = batch.get("mode", "spread")
             if not paths or start <= now_msk():
                 dm(chat, "Время старта уже прошло или пакет пуст. Пакет не добавлен."); return
             latest = state_read()
+            interval_minutes = int(batch.get("interval_minutes", 0)) if mode == "spread" else 0
             for index, filename in enumerate(paths):
                 task_key = uuid.uuid4().hex
                 at = start + timedelta(minutes=interval_minutes * index)
@@ -445,11 +580,14 @@ def on_callback(update):
                     "status": "scheduled", "publish_at": at.isoformat(),
                     "created": int(time.time()), "batch_id": key, "batch_index": index + 1
                 }
+            latest.setdefault("settings", {})["last_batch_schedule"] = {
+                "mode": mode, "start_at": start.isoformat(), "interval_minutes": interval_minutes
+            }
             batch["status"] = "scheduled"
             batch["finished"] = int(time.time())
             latest["batches"][key] = batch
             state_write(latest)
-            dm(chat, f"✅ Пакет добавлен в очередь: {len(paths)} публикаций.", [menu_keyboard()])
+            dm(chat, f"✅ Пакет добавлен в очередь: {len(paths)} публикаций. Порядок файлов сохранён.", [menu_keyboard()])
             list_scheduled(chat)
             return
     item = data["pending"].get(key)
@@ -478,12 +616,21 @@ def on_callback(update):
     if action == "date":
         if item.get("status") != "pending": return
         item["status"] = "awaiting_datetime"; state_write(data)
-        dm(chat, "Отправь дату и время по Москве: ДД.ММ.ГГГГ ЧЧ:ММ. Например: 30.12.2026 09:30"); return
+        dm(chat, "Введи дату и время по Москве: ДД.ММ.ГГГГ ЧЧ:ММ. Минуты должны быть кратны 5, например 01.01.2027 14:35."); return
     if action.startswith("delay"):
         if item.get("status") != "pending": return
         hours = int(action[5:]); item["status"] = "schedule_confirm"
         item["publish_at"] = (now_msk() + timedelta(hours=hours)).isoformat()
         state_write(data); schedule_confirm(chat, key, item["publish_at"]); return
+    if action.startswith("tomorrow"):
+        if item.get("status") != "pending": return
+        hour = int(action.replace("tomorrow", ""))
+        tomorrow = now_msk().date() + timedelta(days=1)
+        at = datetime.combine(tomorrow, datetime.min.time(), tzinfo=MSK).replace(hour=hour)
+        item["status"] = "schedule_confirm"
+        item["publish_at"] = at.isoformat()
+        state_write(data)
+        schedule_confirm(chat, key, item["publish_at"]); return
     if action == "cancelplan":
         if item.get("status") != "schedule_confirm": return
         item["status"] = "pending"; item.pop("publish_at", None); state_write(data)
@@ -531,7 +678,7 @@ async def scheduler_loop():
                 path, chat = Path(task["path"]), int(task["chat_id"])
                 try:
                     if not path.is_file(): raise RuntimeError("Файл запланированной публикации не найден")
-                    await asyncio.to_thread(publish, path)
+                    publish(path)
                     latest = state_read(); current = latest["scheduled"].get(key)
                     if current and current.get("status") == "publishing":
                         current["status"] = "published"; current["finished"] = int(time.time()); state_write(latest)
