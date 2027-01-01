@@ -17,24 +17,27 @@ URL = os.getenv("MAX_WEBHOOK_URL", "").strip()
 SECRET = os.getenv("MAX_WEBHOOK_SECRET", "").strip()
 DATA = Path(os.getenv("DATA_DIR", str(ROOT / "data")))
 CERT_DIR = ROOT / "certs"
+ROOT_CA_PEM = CERT_DIR / "russian_trusted_root_ca_pem.crt"
+SUB_CA_PEM = CERT_DIR / "russian_trusted_sub_ca_pem.crt"
 
 
 def build_ca_bundle() -> str:
-    root_ca = CERT_DIR / "russian_trusted_root_ca_pem.crt"
-    sub_ca = CERT_DIR / "russian_trusted_sub_ca_pem.crt"
-    missing = [str(p) for p in (root_ca, sub_ca) if not p.is_file()]
+    missing = [str(p) for p in (ROOT_CA_PEM, SUB_CA_PEM) if not p.is_file()]
     if missing:
-        raise SystemExit("Не найдены сертификаты: " + ", ".join(missing))
+        raise SystemExit("Не найдены PEM-сертификаты Минцифры: " + ", ".join(missing))
+
     DATA.mkdir(parents=True, exist_ok=True)
     bundle = DATA / "max_ca_bundle.pem"
-    content = [
-        Path(certifi.where()).read_text(encoding="ascii"),
-        root_ca.read_text(encoding="ascii"),
-        sub_ca.read_text(encoding="ascii"),
-    ]
-    bundle.write_text("\\n".join(content) + "\\n", encoding="ascii")
+    cert_parts = [Path(certifi.where()).read_bytes()]
+    for cert_path in (ROOT_CA_PEM, SUB_CA_PEM):
+        cert_data = cert_path.read_bytes().strip()
+        if b"-----BEGIN CERTIFICATE-----" not in cert_data or b"-----END CERTIFICATE-----" not in cert_data:
+            raise SystemExit(f"Файл не содержит PEM-сертификат: {cert_path}")
+        cert_parts.append(cert_data)
+
+    bundle.write_bytes(b"\n".join(part.rstrip(b"\r\n") for part in cert_parts) + b"\n")
     os.chmod(bundle, 0o644)
-    return str(bundle)
+    return str(bundle.resolve())
 
 
 def main():
@@ -48,8 +51,13 @@ def main():
     if not (args.check or args.set):
         parser.error("Укажи --check или --set")
 
+    ca_bundle_path = build_ca_bundle()
+    os.environ["SSL_CERT_FILE"] = ca_bundle_path
+    os.environ["REQUESTS_CA_BUNDLE"] = ca_bundle_path
+    os.environ["CURL_CA_BUNDLE"] = ca_bundle_path
+
     session = requests.Session()
-    session.verify = build_ca_bundle()
+    session.verify = ca_bundle_path
     session.headers.update({"Authorization": TOKEN, "Accept": "application/json"})
 
     try:
